@@ -355,6 +355,14 @@
             <ul class="action-list" id="action-list">
                 <li>Loading...</li>
             </ul>
+
+            <details style="margin-top:20px;" id="optional-details">
+                <summary style="cursor:pointer; font-weight:600; color:#333; padding:8px 0;">
+                    Optional Actions <span id="optional-summary" style="font-weight:400; color:#666; font-size:13px;"></span>
+                </summary>
+                <p style="color:#666; font-size:13px; margin:8px 0 12px;">These only matter if you want to react to the event. Missing ones are simply ignored.</p>
+                <ul class="action-list" id="optional-action-list"></ul>
+            </details>
         </div>
 
         <div class="test-section">
@@ -430,10 +438,28 @@
                         <input type="text" id="sub-user" value="TestSubscriber" placeholder="Username">
                     </div>
                     <div class="form-group">
-                        <label>Tier</label>
-                        <input type="text" id="sub-tier" value="Tier 1" placeholder="Subscription tier">
+                        <label>Amount (tokens)</label>
+                        <input type="number" id="sub-amount" value="399" placeholder="Subscription price">
                     </div>
                     <button onclick="testSubscribe()">Test Subscribe</button>
+                </div>
+
+                <!-- Resubscribe Test -->
+                <div class="test-card">
+                    <h3>🔁 Resubscribed</h3>
+                    <div class="form-group">
+                        <label>Username</label>
+                        <input type="text" id="resub-user" value="TestSubscriber" placeholder="Username">
+                    </div>
+                    <div class="form-group">
+                        <label>Months</label>
+                        <input type="number" id="resub-months" value="3" placeholder="Months subscribed">
+                    </div>
+                    <div class="form-group">
+                        <label>Amount (tokens)</label>
+                        <input type="number" id="resub-amount" value="499" placeholder="Subscription price">
+                    </div>
+                    <button onclick="testResub()">Test Resubscribed</button>
                 </div>
 
                 <!-- Gifted Subs Test -->
@@ -524,6 +550,10 @@
                     <small style="display:block; margin-top:8px; color:#6b7280;">Requires the SendWhisper permission on your bot application.</small>
                 </div>
             </div>
+
+            <h2 style="margin:30px 0 10px;">🧩 Additional Event Tests</h2>
+            <p style="color:#666; margin-bottom:20px;">Subathon, PVP, moderation, tip goals, tip menu, counts, and device/stream status events.</p>
+            <div class="test-grid" id="extra-test-grid"></div>
         </div>
     </div>
 
@@ -629,6 +659,23 @@
                     `;
                     actionList.appendChild(li);
                 });
+
+                const optList = document.getElementById('optional-action-list');
+                optList.innerHTML = '';
+                (data.optional || []).forEach(actionName => {
+                    const exists = data.optionalExisting.includes(actionName);
+                    const li = document.createElement('li');
+                    li.className = `action-item ${exists ? 'found' : ''}`;
+                    li.innerHTML = `
+                        <span class="action-name">${actionName}</span>
+                        <span class="action-badge ${exists ? 'found' : ''}" style="${exists ? '' : 'background:#e5e7eb; color:#6b7280;'}">
+                            ${exists ? '✓ Found' : 'Not created'}
+                        </span>
+                    `;
+                    optList.appendChild(li);
+                });
+                document.getElementById('optional-summary').textContent =
+                    `(${(data.optionalExisting || []).length} of ${(data.optional || []).length} created)`;
 
                 if (data.missing.length === 0) {
                     showAlert('All required actions are configured!', 'success');
@@ -740,22 +787,118 @@
 
         async function testSubscribe() {
             const user = document.getElementById('sub-user').value;
-            const tier = document.getElementById('sub-tier').value;
-            
+            const amount = parseInt(document.getElementById('sub-amount').value);
+
             try {
                 const response = await fetch('/api/test/subscribe', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ user, tier })
+                    body: JSON.stringify({ user, amount })
                 });
-                
+
                 if (response.ok) {
-                    showAlert(`✓ Triggered subscribe from ${user} (${tier})`, 'success');
+                    showAlert(`✓ Triggered subscribe from ${user} (${amount} tokens)`, 'success');
                 }
             } catch (error) {
                 showAlert('Failed to trigger event', 'error');
             }
         }
+
+        async function testResub() {
+            const user = document.getElementById('resub-user').value;
+            const howLong = parseInt(document.getElementById('resub-months').value);
+            const amount = parseInt(document.getElementById('resub-amount').value);
+
+            try {
+                const response = await fetch('/api/test/resubscribed', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ user, howLong, amount })
+                });
+                if (response.ok) {
+                    showAlert(`✓ Triggered resubscribe: ${user} (${howLong} months)`, 'success');
+                }
+            } catch (error) {
+                showAlert('Failed to trigger event', 'error');
+            }
+        }
+
+        // ── Additional event test cards (generated) ─────────────────
+        // f: [key, label, default, type?]  — values are sent as args to /api/test/event
+        const EXTRA_TESTS = [
+            { icon: '🎉', title: 'Subathon Started', action: 'JoystickTV_SubathonStarted', fields: [['startingDuration', 'Starting duration (s)', 3600, 'number']], defaults: { expiresAt: () => new Date(Date.now() + 3600000).toISOString() } },
+            { icon: '🏁', title: 'Subathon Ended', action: 'JoystickTV_SubathonEnded', fields: [['reason', 'Reason', 'natural_zero'], ['bankedSeconds', 'Banked seconds', 0, 'number']] },
+            { icon: '⏱️', title: 'Subathon Extended', action: 'JoystickTV_SubathonExtended', fields: [['user', 'Username', 'TestUser'], ['seconds', 'Seconds added', 90, 'number'], ['source', 'Source', 'Tip']], defaults: { expiresAt: () => new Date(Date.now() + 3600000).toISOString() } },
+            { icon: '⚔️', title: 'PVP Requested', action: 'JoystickTV_PvpRequested', fields: [['user', 'Requester', 'TestUser'], ['where', 'Streamer', 'TestStreamer']], defaults: { expireAt: () => new Date(Date.now() + 300000).toISOString() } },
+            { icon: '⚔️', title: 'PVP Started', action: 'JoystickTV_PvpStarted', fields: [['user', 'Opponent', 'TestUser'], ['where', 'Streamer', 'TestStreamer']], defaults: { state: 'Started' } },
+            { icon: '⚔️', title: 'PVP Ended', action: 'JoystickTV_PvpEnded', fields: [['user', 'Opponent', 'TestUser'], ['where', 'Streamer', 'TestStreamer']] },
+            { icon: '⚔️', title: 'PVP Expired', action: 'JoystickTV_PvpExpired', fields: [['user', 'Requester', 'TestUser'], ['where', 'Streamer', 'TestStreamer']] },
+            { icon: '⚔️', title: 'PVP Extended', action: 'JoystickTV_PvpExtended', fields: [['howLong', 'Minutes added', 10, 'number']], defaults: { until: () => new Date(Date.now() + 600000).toISOString() } },
+            { icon: '🔇', title: 'User Muted', action: 'JoystickTV_UserMuted', fields: [['user', 'Username', 'TestUser']] },
+            { icon: '🔊', title: 'User Unmuted', action: 'JoystickTV_UserUnmuted', fields: [['user', 'Username', 'TestUser']] },
+            { icon: '⏲️', title: 'Chat Timer Started', action: 'JoystickTV_ChatTimerStarted', fields: [['name', 'Timer name', 'Test Timer']], defaults: { endsAt: () => new Date(Date.now() + 600000).toISOString() } },
+            { icon: '🧹', title: 'Chat Timers Cleared', action: 'JoystickTV_ChatTimersCleared', fields: [['user', 'Cleared by', 'TestUser']] },
+            { icon: '🎯', title: 'Tip Goal Met', action: 'JoystickTV_TipGoalMet', fields: [['user', 'Username', 'TestUser'], ['goalName', 'Goal title', 'Test Goal'], ['amount', 'Amount', 2000, 'number']] },
+            { icon: '🎯', title: 'Tip Goal Created', action: 'JoystickTV_TipGoalCreated', fields: [['title', 'Title', 'Test Goal'], ['amount', 'Amount', 5000, 'number']] },
+            { icon: '🎯', title: 'Tip Goal Updated', action: 'JoystickTV_TipGoalUpdated', fields: [['title', 'Title', 'Test Goal'], ['amount', 'Amount', 25000, 'number']] },
+            { icon: '🎯', title: 'Tip Goal Deleted', action: 'JoystickTV_TipGoalDeleted', fields: [['title', 'Title', 'Test Goal'], ['amount', 'Amount', 6000, 'number']] },
+            { icon: '📈', title: 'Tip Goal Increased', action: 'JoystickTV_TipGoalIncreased', fields: [['user', 'Tipper', 'TestUser'], ['amount', 'Amount', 45, 'number'], ['previous', 'Previous total', 38, 'number'], ['current', 'Current total', 83, 'number']] },
+            { icon: '🔒', title: 'Tip Menu Item Locked', action: 'JoystickTV_TipMenuItemLocked', fields: [['title', 'Item', 'Hydrate'], ['amount', 'Price', 15, 'number']] },
+            { icon: '🔓', title: 'Tip Menu Item Unlocked', action: 'JoystickTV_TipMenuItemUnlocked', fields: [['title', 'Item', 'Hydrate'], ['amount', 'Price', 15, 'number']] },
+            { icon: '🎛️', title: 'Stream Mode Updated', action: 'JoystickTV_StreamModeUpdated', fields: [['user', 'Updated by', 'TestStreamer'], ['mode', 'Mode text', 'Stream Mode updated to PrivateChat | PrivateVideo']] },
+            { icon: '⚠️', title: 'Bitrate Too High', action: 'JoystickTV_BitrateTooHigh', fields: [['user', 'Streamer', 'TestStreamer'], ['amount', 'Bitrate (kbps)', 10050, 'number'], ['message', 'Message', 'Your stream bitrate is too high.']] },
+            { icon: '🔌', title: 'Device Connected', action: 'JoystickTV_DeviceConnected', fields: [], defaults: { timestamp: () => new Date().toISOString() } },
+            { icon: '🔌', title: 'Device Disconnected', action: 'JoystickTV_DeviceDisconnected', fields: [], defaults: { timestamp: () => new Date().toISOString() } },
+            { icon: '🔐', title: 'Subscriber Only Started', action: 'JoystickTV_SubscriberOnlyStarted', fields: [], defaults: { timestamp: () => new Date().toISOString() } },
+            { icon: '🚪', title: 'User Entered', action: 'JoystickTV_UserEntered', fields: [['user', 'Username', 'TestUser']] },
+            { icon: '🚶', title: 'User Left', action: 'JoystickTV_UserLeft', fields: [['user', 'Username', 'TestUser']] },
+            { icon: '👥', title: 'Follower Count', action: 'JoystickTV_FollowerCountUpdated', fields: [['count', 'Followers', 398, 'number']] },
+            { icon: '👥', title: 'Subscriber Count', action: 'JoystickTV_SubscriberCountUpdated', fields: [['count', 'Subscribers', 28, 'number']] },
+            { icon: '👀', title: 'Viewer Count', action: 'JoystickTV_ViewerCountUpdated', fields: [['count', 'Viewers', 14, 'number']] },
+        ];
+
+        function buildExtraTests() {
+            const grid = document.getElementById('extra-test-grid');
+            EXTRA_TESTS.forEach((t, idx) => {
+                const card = document.createElement('div');
+                card.className = 'test-card';
+                const fieldsHtml = t.fields.map(([key, label, def, type]) => `
+                    <div class="form-group">
+                        <label>${label}</label>
+                        <input type="${type || 'text'}" id="extra-${idx}-${key}" value="${String(def).replace(/"/g, '&quot;')}">
+                    </div>`).join('');
+                card.innerHTML = `<h3>${t.icon} ${t.title}</h3>${fieldsHtml}<button onclick="testExtra(${idx})">Test ${t.title}</button>`;
+                grid.appendChild(card);
+            });
+        }
+
+        async function testExtra(idx) {
+            const t = EXTRA_TESTS[idx];
+            const args = {};
+            Object.entries(t.defaults || {}).forEach(([k, v]) => { args[k] = typeof v === 'function' ? v() : v; });
+            t.fields.forEach(([key, , , type]) => {
+                const v = document.getElementById(`extra-${idx}-${key}`).value;
+                args[key] = type === 'number' ? Number(v) : v;
+            });
+
+            try {
+                const response = await fetch('/api/test/event', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ action: t.action, args })
+                });
+                if (response.ok) {
+                    showAlert(`✓ Triggered ${t.action}`, 'success');
+                } else {
+                    const err = await response.json();
+                    showAlert(`Failed: ${err.error}`, 'error');
+                }
+            } catch (error) {
+                showAlert('Failed to trigger event', 'error');
+            }
+        }
+
+        buildExtraTests();
 
         async function testStreamStarted() {
             try {
