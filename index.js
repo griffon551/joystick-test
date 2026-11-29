@@ -85,10 +85,13 @@ class TokenManager {
       logger.info('Refreshing access token...');
       
       const basicAuth = Buffer.from(`${config.joystick.clientId}:${config.joystick.clientSecret}`).toString('base64');
-      
+      const params = new URLSearchParams();
+      params.append('grant_type', 'refresh_token');
+      params.append('refresh_token', token.refreshToken);
+
       const response = await axios.post(
-        `${config.joystick.apiHost}/api/oauth/token?grant_type=refresh_token&refresh_token=${token.refreshToken}`,
-        {},
+        'https://api.joystick.tv/api/oauth/token',
+        params.toString(),
         {
           headers: {
             'Authorization': `Basic ${basicAuth}`,
@@ -147,9 +150,16 @@ class JoystickClient {
       return;
     }
 
-    const basicAuth = Buffer.from(`${config.joystick.clientId}:${config.joystick.clientSecret}`).toString('base64');
-    const url = `${config.joystick.wsUrl}?token=${basicAuth}`;
-    
+    let accessToken;
+    try {
+      accessToken = await getAccessToken();
+    } catch (e) {
+      logger.warn('No valid access token — visit /setup to authorise');
+      return;
+    }
+
+    const url = `${config.joystick.wsUrl}?token=${accessToken}`;
+
     logger.info('Connecting to Joystick.TV...');
     logger.debug(`WebSocket URL: ${config.joystick.wsUrl}`);
     
@@ -215,6 +225,15 @@ class JoystickClient {
 
     if (message.type === 'confirm_subscription') {
       logger.info('✓ Successfully subscribed to GatewayChannel');
+      // Pre-seed connectedChannels from stored tokens so sendChatMessage works
+      // before any event arrives carrying a channel_id
+      const knownChannels = Object.keys(tokenManager.tokens);
+      for (const ch of knownChannels) {
+        if (!this.connectedChannels.has(ch)) {
+          this.connectedChannels.set(ch, true);
+          logger.info(`Pre-seeded channel from token store: ${ch}`);
+        }
+      }
       return;
     }
 
@@ -264,6 +283,14 @@ class JoystickClient {
 
     recordRawEvent(type, msg);
 
+    // Tags added to every v2 action
+    const common = {
+      eventId: msg.id || '',
+      eventType: type,
+      occurredAt: occurredAt || '',
+      eventText: msg.text || ''
+    };
+
     switch (type) {
       case 'new_message': {
         const badges = data.author?.badges || {};
@@ -273,12 +300,28 @@ class JoystickClient {
           userId: data.author?.username || '',
           messageId: msg.id,
           channelId,
+          nickname: data.author?.nickname || '',
+          usernameColor: data.author?.color || '',
+          isVerified: data.author?.verified || false,
           isMod: badges.mod || false,
           isSubscriber: badges.subscriber || false,
+          isStreamer: badges.streamer || false,
+          isStaff: badges.staff || false,
+          isBot: badges.bot || false,
+          isNew: badges.new || false,
+          isHost: badges.host || false,
+          subscriptionTier: data.subscription?.tier || data.subscription?.name || '',
+          subscriptionMonths: data.subscription?.months || data.subscription?.how_long || 0,
+          visibility: data.visibility || 'public',
+          isHighlight: data.highlight || false,
+          mentions: (data.mentions || []).join(','),
+          emoteCount: (data.emotes || []).length,
+          isEdited: data.edited || false,
+          streamer: data.streamer?.username || '',
           platform: 'joystick'
         };
         logger.info(`Chat from ${args.user}: ${args.message}`);
-        streamerBotClient.triggerEvent('JoystickTV_ChatMessage', args);
+        streamerBotClient.triggerEvent('JoystickTV_ChatMessage', { ...common, ...args });
         break;
       }
 
@@ -291,7 +334,7 @@ class JoystickClient {
           platform: 'joystick'
         };
         logger.info(`Tip from ${args.user}: ${args.amount} tokens - ${args.menuItem}`);
-        streamerBotClient.triggerEvent('JoystickTV_Tip', args);
+        streamerBotClient.triggerEvent('JoystickTV_Tip', { ...common, ...args });
         break;
       }
 
@@ -300,11 +343,12 @@ class JoystickClient {
           user: data.who || 'Unknown',
           amount: data.how_much || 0,
           prize: data.prize || '',
+          isSubSpin: data.sub_spin || false,
           channelId,
           platform: 'joystick'
         };
-        logger.info(`Wheel spin by ${args.user}: won ${args.prize}`);
-        streamerBotClient.triggerEvent('JoystickTV_WheelSpin', args);
+        logger.info(`Wheel spin by ${args.user}: won ${args.prize}${args.isSubSpin ? ' (sub spin)' : ''}`);
+        streamerBotClient.triggerEvent('JoystickTV_WheelSpin', { ...common, ...args });
         break;
       }
 
@@ -315,7 +359,7 @@ class JoystickClient {
           platform: 'joystick'
         };
         logger.info(`New follower: ${args.user}`);
-        streamerBotClient.triggerEvent('JoystickTV_Follow', args);
+        streamerBotClient.triggerEvent('JoystickTV_Follow', { ...common, ...args });
         break;
       }
 
@@ -323,7 +367,7 @@ class JoystickClient {
       case 'stream_started': {
         const args = { user: data.who || '', timestamp: occurredAt, channelId, platform: 'joystick' };
         logger.info(`Stream started (${args.user})`);
-        streamerBotClient.triggerEvent('JoystickTV_StreamStarted', args);
+        streamerBotClient.triggerEvent('JoystickTV_StreamStarted', { ...common, ...args });
         break;
       }
 
@@ -332,7 +376,7 @@ class JoystickClient {
       case 'stream_ending': {
         const args = { user: data.who || '', timestamp: occurredAt, channelId, platform: 'joystick' };
         logger.info('Stream ended');
-        streamerBotClient.triggerEvent('JoystickTV_StreamEnded', args);
+        streamerBotClient.triggerEvent('JoystickTV_StreamEnded', { ...common, ...args });
         break;
       }
 
@@ -340,33 +384,44 @@ class JoystickClient {
       case 'stream_resuming': {
         const args = { user: data.who || '', timestamp: occurredAt, channelId, platform: 'joystick' };
         logger.info('Stream resuming soon');
-        streamerBotClient.triggerEvent('JoystickTV_StreamResuming', args);
+        streamerBotClient.triggerEvent('JoystickTV_StreamResuming', { ...common, ...args });
         break;
       }
 
       case 'subscribed': {
         const args = {
           user: data.who || 'Unknown',
-          tier: data.tier || '',
-          giftCount: data.count || 1,
+          amount: data.how_much || 0,
           channelId,
           platform: 'joystick'
         };
-        logger.info(`New subscriber: ${args.user}`);
-        streamerBotClient.triggerEvent('JoystickTV_Subscribe', args);
+        logger.info(`New subscriber: ${args.user} (${args.amount} tokens)`);
+        streamerBotClient.triggerEvent('JoystickTV_Subscribe', { ...common, ...args });
+        break;
+      }
+
+      case 'resubscribed': {
+        const args = {
+          user: data.who || 'Unknown',
+          howLong: data.how_long || 0,
+          amount: data.how_much || 0,
+          channelId,
+          platform: 'joystick'
+        };
+        logger.info(`Resubscribed: ${args.user} for ${args.howLong} months`);
+        streamerBotClient.triggerEvent('JoystickTV_Resubscribed', { ...common, ...args });
         break;
       }
 
       case 'gifted_subscriptions': {
         const args = {
           user: data.who || 'Unknown',
-          tier: data.tier || '',
-          giftCount: data.count || 1,
+          giftCount: data.how_much || 1,
           channelId,
           platform: 'joystick'
         };
         logger.info(`${args.user} gifted ${args.giftCount} subscription(s)`);
-        streamerBotClient.triggerEvent('JoystickTV_GiftedSubs', args);
+        streamerBotClient.triggerEvent('JoystickTV_GiftedSubs', { ...common, ...args });
         break;
       }
 
@@ -380,7 +435,7 @@ class JoystickClient {
           platform: 'joystick'
         };
         logger.info(`${args.streamer} dropped in with ${args.viewers} viewers`);
-        streamerBotClient.triggerEvent('JoystickTV_DropIn', args);
+        streamerBotClient.triggerEvent('JoystickTV_DropIn', { ...common, ...args });
         break;
       }
 
@@ -393,50 +448,325 @@ class JoystickClient {
           platform: 'joystick'
         };
         logger.info(`Milestone completed: ${args.title} by ${args.user} (${args.amount})`);
-        streamerBotClient.triggerEvent('JoystickTV_MilestoneCompleted', args);
+        streamerBotClient.triggerEvent('JoystickTV_MilestoneCompleted', { ...common, ...args });
         break;
       }
 
       case 'device_connected': {
         const args = { timestamp: occurredAt, channelId, platform: 'joystick' };
         logger.info('Device connected');
-        streamerBotClient.triggerEvent('JoystickTV_DeviceConnected', args);
+        streamerBotClient.triggerEvent('JoystickTV_DeviceConnected', { ...common, ...args });
         break;
       }
 
       case 'tip_goal_met': {
         const args = {
           user: data.who || 'Unknown',
-          amount: data.how_much || 0,
-          goalName: data.goal_name || data.tip_menu_item || '',
+          amount: data.amount || 0,
+          goalName: data.title || '',
           channelId,
           platform: 'joystick'
         };
-        logger.info(`Tip goal met! Raw data: ${JSON.stringify(data)}`);
-        streamerBotClient.triggerEvent('JoystickTV_TipGoalMet', args);
+        logger.info(`Tip goal met: "${args.goalName}" by ${args.user}`);
+        streamerBotClient.triggerEvent('JoystickTV_TipGoalMet', { ...common, ...args });
         break;
       }
 
       case 'subscriber_only_started': {
         const args = { timestamp: occurredAt, channelId, platform: 'joystick' };
-        logger.info(`Subscriber only mode started. Raw data: ${JSON.stringify(data)}`);
-        streamerBotClient.triggerEvent('JoystickTV_SubscriberOnlyStarted', args);
+        logger.info('Subscriber only mode started');
+        streamerBotClient.triggerEvent('JoystickTV_SubscriberOnlyStarted', { ...common, ...args });
         break;
       }
 
       case 'enter_stream': {
         const args = { user: data.username || 'Unknown', channelId, platform: 'joystick' };
         logger.debug(`User entered: ${args.user}`);
-        streamerBotClient.triggerEvent('JoystickTV_UserEntered', args);
+        streamerBotClient.triggerEvent('JoystickTV_UserEntered', { ...common, ...args });
         break;
       }
 
       case 'leave_stream': {
         const args = { user: data.username || 'Unknown', channelId, platform: 'joystick' };
         logger.debug(`User left: ${args.user}`);
-        streamerBotClient.triggerEvent('JoystickTV_UserLeft', args);
+        streamerBotClient.triggerEvent('JoystickTV_UserLeft', { ...common, ...args });
         break;
       }
+
+      // Subathon events
+      case 'subathon_started': {
+        const args = {
+          expiresAt: data.expires_at || '',
+          startingDuration: data.starting_duration || 0,
+          channelId,
+          platform: 'joystick'
+        };
+        logger.info('Subathon started');
+        streamerBotClient.triggerEvent('JoystickTV_SubathonStarted', { ...common, ...args });
+        break;
+      }
+
+      case 'subathon_ended': {
+        const args = {
+          reason: data.reason || '',
+          bankedSeconds: data.banked_seconds || 0,
+          channelId,
+          platform: 'joystick'
+        };
+        logger.info(`Subathon ended (${args.reason})`);
+        streamerBotClient.triggerEvent('JoystickTV_SubathonEnded', { ...common, ...args });
+        break;
+      }
+
+      case 'subathon_extended': {
+        const args = {
+          user: data.who || 'Unknown',
+          seconds: data.seconds || 0,
+          source: data.source || '',
+          expiresAt: data.expires_at || '',
+          channelId,
+          platform: 'joystick'
+        };
+        logger.info(`Subathon extended by ${args.user}: +${args.seconds}s`);
+        streamerBotClient.triggerEvent('JoystickTV_SubathonExtended', { ...common, ...args });
+        break;
+      }
+
+      // PVP events
+      case 'pvp_session_started': {
+        const args = {
+          user: data.who || 'Unknown',
+          where: data.where || '',
+          state: data.state || '',
+          channelId,
+          platform: 'joystick'
+        };
+        logger.info(`PVP started with ${args.user}`);
+        streamerBotClient.triggerEvent('JoystickTV_PvpStarted', { ...common, ...args });
+        break;
+      }
+
+      case 'pvp_session_ended': {
+        const args = {
+          user: data.who || 'Unknown',
+          where: data.where || '',
+          channelId,
+          platform: 'joystick'
+        };
+        logger.info(`PVP ended with ${args.user}`);
+        streamerBotClient.triggerEvent('JoystickTV_PvpEnded', { ...common, ...args });
+        break;
+      }
+
+      case 'pvp_session_requested': {
+        const args = {
+          user: data.who || 'Unknown',
+          where: data.where || '',
+          expireAt: data.expireAt || '',
+          channelId,
+          platform: 'joystick'
+        };
+        logger.info(`PVP requested by ${args.user}`);
+        streamerBotClient.triggerEvent('JoystickTV_PvpRequested', { ...common, ...args });
+        break;
+      }
+
+      case 'pvp_session_expired': {
+        const args = {
+          user: data.who || 'Unknown',
+          where: data.where || '',
+          channelId,
+          platform: 'joystick'
+        };
+        logger.info(`PVP request from ${args.user} expired`);
+        streamerBotClient.triggerEvent('JoystickTV_PvpExpired', { ...common, ...args });
+        break;
+      }
+
+      case 'pvp_session_extended': {
+        const args = {
+          howLong: data.how_long || 0,
+          until: data.until || '',
+          channelId,
+          platform: 'joystick'
+        };
+        logger.info(`PVP extended by ${args.howLong} minutes`);
+        streamerBotClient.triggerEvent('JoystickTV_PvpExtended', { ...common, ...args });
+        break;
+      }
+
+      // Moderation events
+      case 'user_muted': {
+        const args = { user: data.who || 'Unknown', channelId, platform: 'joystick' };
+        logger.info(`User muted: ${args.user}`);
+        streamerBotClient.triggerEvent('JoystickTV_UserMuted', { ...common, ...args });
+        break;
+      }
+
+      case 'user_unmuted': {
+        const args = { user: data.who || 'Unknown', channelId, platform: 'joystick' };
+        logger.info(`User unmuted: ${args.user}`);
+        streamerBotClient.triggerEvent('JoystickTV_UserUnmuted', { ...common, ...args });
+        break;
+      }
+
+      case 'chat_timer_started': {
+        const args = {
+          name: data.name || '',
+          endsAt: data.endsAt || '',
+          channelId,
+          platform: 'joystick'
+        };
+        logger.info(`Chat timer started: ${args.name}`);
+        streamerBotClient.triggerEvent('JoystickTV_ChatTimerStarted', { ...common, ...args });
+        break;
+      }
+
+      case 'chat_timers_cleared': {
+        const args = { user: data.who || 'Unknown', channelId, platform: 'joystick' };
+        logger.info(`Chat timers cleared by ${args.user}`);
+        streamerBotClient.triggerEvent('JoystickTV_ChatTimersCleared', { ...common, ...args });
+        break;
+      }
+
+      // Tip goal management events
+      case 'tip_goal_created': {
+        const args = {
+          title: data.title || '',
+          amount: data.amount || 0,
+          channelId,
+          platform: 'joystick'
+        };
+        logger.info(`Tip goal created: "${args.title}" (${args.amount})`);
+        streamerBotClient.triggerEvent('JoystickTV_TipGoalCreated', { ...common, ...args });
+        break;
+      }
+
+      case 'tip_goal_deleted': {
+        const args = {
+          title: data.title || '',
+          amount: data.amount || 0,
+          channelId,
+          platform: 'joystick'
+        };
+        logger.info(`Tip goal deleted: "${args.title}"`);
+        streamerBotClient.triggerEvent('JoystickTV_TipGoalDeleted', { ...common, ...args });
+        break;
+      }
+
+      case 'tip_goal_updated': {
+        const args = {
+          title: data.title || '',
+          amount: data.amount || 0,
+          channelId,
+          platform: 'joystick'
+        };
+        logger.info(`Tip goal updated: "${args.title}" (${args.amount})`);
+        streamerBotClient.triggerEvent('JoystickTV_TipGoalUpdated', { ...common, ...args });
+        break;
+      }
+
+      case 'tip_goal_increased': {
+        const args = {
+          user: data.by_user || 'Unknown',
+          amount: data.amount || 0,
+          previous: data.previous || 0,
+          current: data.current || 0,
+          channelId,
+          platform: 'joystick'
+        };
+        logger.info(`Tip goal increased by ${args.user}: ${args.previous} → ${args.current}`);
+        streamerBotClient.triggerEvent('JoystickTV_TipGoalIncreased', { ...common, ...args });
+        break;
+      }
+
+      // Tip menu events
+      case 'tip_menu_item_locked': {
+        const args = {
+          title: data.title || '',
+          amount: data.amount || 0,
+          channelId,
+          platform: 'joystick'
+        };
+        logger.info(`Tip menu item locked: "${args.title}"`);
+        streamerBotClient.triggerEvent('JoystickTV_TipMenuItemLocked', { ...common, ...args });
+        break;
+      }
+
+      case 'tip_menu_item_unlocked': {
+        const args = {
+          title: data.title || '',
+          amount: data.amount || 0,
+          channelId,
+          platform: 'joystick'
+        };
+        logger.info(`Tip menu item unlocked: "${args.title}"`);
+        streamerBotClient.triggerEvent('JoystickTV_TipMenuItemUnlocked', { ...common, ...args });
+        break;
+      }
+
+      // Count update events (high frequency — logged at debug level)
+      case 'follower_count_updated': {
+        const args = { count: data.number_of_followers || 0, channelId, platform: 'joystick' };
+        logger.debug(`Follower count updated: ${args.count}`);
+        streamerBotClient.triggerEvent('JoystickTV_FollowerCountUpdated', { ...common, ...args });
+        break;
+      }
+
+      case 'subscriber_count_updated': {
+        const args = { count: data.number_of_subscribers || 0, channelId, platform: 'joystick' };
+        logger.debug(`Subscriber count updated: ${args.count}`);
+        streamerBotClient.triggerEvent('JoystickTV_SubscriberCountUpdated', { ...common, ...args });
+        break;
+      }
+
+      case 'viewer_count_updated': {
+        const args = { count: data.number_of_viewers || 0, channelId, platform: 'joystick' };
+        logger.debug(`Viewer count updated: ${args.count}`);
+        streamerBotClient.triggerEvent('JoystickTV_ViewerCountUpdated', { ...common, ...args });
+        break;
+      }
+
+      // Stream / device status events
+      case 'stream_mode_updated': {
+        const args = {
+          user: data.who || 'Unknown',
+          mode: msg.text || '',
+          channelId,
+          platform: 'joystick'
+        };
+        logger.info(`Stream mode updated by ${args.user}: ${args.mode}`);
+        streamerBotClient.triggerEvent('JoystickTV_StreamModeUpdated', { ...common, ...args });
+        break;
+      }
+
+      case 'bitrate_too_high': {
+        const args = {
+          user: data.who || 'Unknown',
+          amount: data.amount || 0,
+          message: msg.text || '',
+          channelId,
+          platform: 'joystick'
+        };
+        logger.warn(`Bitrate too high: ${args.amount}kbps`);
+        streamerBotClient.triggerEvent('JoystickTV_BitrateTooHigh', { ...common, ...args });
+        break;
+      }
+
+      case 'device_disconnected': {
+        const args = { timestamp: occurredAt, channelId, platform: 'joystick' };
+        logger.info('Device disconnected');
+        streamerBotClient.triggerEvent('JoystickTV_DeviceDisconnected', { ...common, ...args });
+        break;
+      }
+
+      // Ignored / internal events
+      case 'dropin_stream':       // outgoing drop-in (bot dropping into another stream — not useful here)
+      case 'scene_updated':       // native overlay scenes — not relevant to bots
+      case 'settings_updated':    // internal streamer settings update
+      case 'device_settings_updated': // device vibration config update
+        logger.debug(`Ignored internal event: ${type}`);
+        break;
 
       default:
         logger.debug(`Unhandled v2 event type: ${type}`);
@@ -816,6 +1146,7 @@ class StreamerBotClient {
       'JoystickTV_StreamEnded',
       'JoystickTV_StreamResuming',
       'JoystickTV_Subscribe',
+      'JoystickTV_Resubscribed',
       'JoystickTV_GiftedSubs',
       'JoystickTV_DropIn',
       'JoystickTV_DeviceConnected',
@@ -826,20 +1157,48 @@ class StreamerBotClient {
       'JoystickTV_MilestoneCompleted'
     ];
 
-    const missingActions = requiredActions.filter(
-      actionName => !this.actions.some(a => a.name === actionName)
-    );
+    // Optional: only create these if you want to react to the event
+    const optionalActions = [
+      'JoystickTV_SubathonStarted',
+      'JoystickTV_SubathonEnded',
+      'JoystickTV_SubathonExtended',
+      'JoystickTV_PvpStarted',
+      'JoystickTV_PvpEnded',
+      'JoystickTV_PvpRequested',
+      'JoystickTV_PvpExpired',
+      'JoystickTV_PvpExtended',
+      'JoystickTV_UserMuted',
+      'JoystickTV_UserUnmuted',
+      'JoystickTV_ChatTimerStarted',
+      'JoystickTV_ChatTimersCleared',
+      'JoystickTV_TipGoalCreated',
+      'JoystickTV_TipGoalDeleted',
+      'JoystickTV_TipGoalUpdated',
+      'JoystickTV_TipGoalIncreased',
+      'JoystickTV_TipMenuItemLocked',
+      'JoystickTV_TipMenuItemUnlocked',
+      'JoystickTV_StreamModeUpdated',
+      'JoystickTV_BitrateTooHigh',
+      'JoystickTV_DeviceDisconnected',
+      'JoystickTV_FollowerCountUpdated',
+      'JoystickTV_SubscriberCountUpdated',
+      'JoystickTV_ViewerCountUpdated'
+    ];
 
-    const existingActions = requiredActions.filter(
-      actionName => this.actions.some(a => a.name === actionName)
-    );
+    const has = name => this.actions.some(a => a.name === name);
+
+    const missingActions = requiredActions.filter(n => !has(n));
+    const existingActions = requiredActions.filter(has);
 
     return {
       required: requiredActions,
       existing: existingActions,
       missing: missingActions,
       total: requiredActions.length,
-      found: existingActions.length
+      found: existingActions.length,
+      optional: optionalActions,
+      optionalExisting: optionalActions.filter(has),
+      optionalMissing: optionalActions.filter(n => !has(n))
     };
   }
 
@@ -878,7 +1237,8 @@ class StreamerBotClient {
     if (message.event?.type === 'Custom' && message.data?.name === 'JoystickTV_SendMessage') {
       const chatMessage = message.data.message;
       if (chatMessage) {
-        joystickClient.sendChatMessage(chatMessage);
+        const channelId = Array.from(joystickClient.connectedChannels.keys())[0];
+        joystickClient.sendChatMessage(chatMessage, channelId);
       }
     }
 
@@ -997,10 +1357,14 @@ app.get('/oauth/callback', async (req, res) => {
 
   try {
     const basicAuth = Buffer.from(`${config.joystick.clientId}:${config.joystick.clientSecret}`).toString('base64');
-    
+    const params = new URLSearchParams();
+    params.append('grant_type', 'authorization_code');
+    params.append('code', code);
+    params.append('redirect_uri', config.joystick.redirectUri);
+
     const response = await axios.post(
-      `${config.joystick.apiHost}/api/oauth/token?redirect_uri=${encodeURIComponent(config.joystick.redirectUri)}&code=${code}&grant_type=authorization_code`,
-      {},
+      'https://api.joystick.tv/api/oauth/token',
+      params.toString(),
       {
         headers: {
           'Authorization': `Basic ${basicAuth}`,
@@ -1208,6 +1572,7 @@ app.post('/api/test/wheel', (req, res) => {
     user: user || 'TestUser',
     amount: amount || 50,
     prize: prize || 'Test Prize',
+    isSubSpin: false,
     userId: 'test_123',
     platform: 'joystick_test'
   };
@@ -1255,19 +1620,32 @@ app.post('/api/test/stream-ended', (req, res) => {
 });
 
 app.post('/api/test/subscribe', (req, res) => {
-  const { user, tier } = req.body;
-  
+  const { user, amount } = req.body;
+
   const args = {
     user: user || 'TestUser',
-    userId: 'test_123',
-    tier: tier || 'Tier 1',
-    giftCount: 1,
+    amount: amount || 399,
     platform: 'joystick_test'
   };
-  
+
   streamerBotClient.triggerEvent('JoystickTV_Subscribe', args);
   logger.info(`Test trigger: Subscribe from ${args.user}`);
   res.json({ success: true, event: 'JoystickTV_Subscribe', args });
+});
+
+app.post('/api/test/resubscribed', (req, res) => {
+  const { user, howLong, amount } = req.body;
+
+  const args = {
+    user: user || 'TestUser',
+    howLong: howLong || 3,
+    amount: amount || 499,
+    platform: 'joystick_test'
+  };
+
+  streamerBotClient.triggerEvent('JoystickTV_Resubscribed', args);
+  logger.info(`Test trigger: Resubscribed from ${args.user} (${args.howLong} months)`);
+  res.json({ success: true, event: 'JoystickTV_Resubscribed', args });
 });
 
 app.post('/api/test/gifted-subs', (req, res) => {
@@ -1327,6 +1705,209 @@ app.post('/api/test/milestone', (req, res) => {
   res.json({ success: true, event: 'JoystickTV_MilestoneCompleted', args });
 });
 
+app.post('/api/test/subathon-started', (req, res) => {
+  const args = {
+    expiresAt: new Date(Date.now() + 3600000).toISOString(),
+    startingDuration: 3600,
+    platform: 'joystick_test'
+  };
+  streamerBotClient.triggerEvent('JoystickTV_SubathonStarted', args);
+  logger.info('Test trigger: SubathonStarted');
+  res.json({ success: true, event: 'JoystickTV_SubathonStarted', args });
+});
+
+app.post('/api/test/subathon-ended', (req, res) => {
+  const { reason } = req.body;
+  const args = {
+    reason: reason || 'natural_zero',
+    bankedSeconds: 0,
+    platform: 'joystick_test'
+  };
+  streamerBotClient.triggerEvent('JoystickTV_SubathonEnded', args);
+  logger.info('Test trigger: SubathonEnded');
+  res.json({ success: true, event: 'JoystickTV_SubathonEnded', args });
+});
+
+app.post('/api/test/subathon-extended', (req, res) => {
+  const { user, seconds, source } = req.body;
+  const args = {
+    user: user || 'TestUser',
+    seconds: seconds || 90,
+    source: source || 'Tip',
+    expiresAt: new Date(Date.now() + 3600000).toISOString(),
+    platform: 'joystick_test'
+  };
+  streamerBotClient.triggerEvent('JoystickTV_SubathonExtended', args);
+  logger.info(`Test trigger: SubathonExtended by ${args.user}`);
+  res.json({ success: true, event: 'JoystickTV_SubathonExtended', args });
+});
+
+app.post('/api/test/pvp-started', (req, res) => {
+  const { user } = req.body;
+  const args = {
+    user: user || 'TestUser',
+    where: 'TestStreamer',
+    state: 'Started',
+    platform: 'joystick_test'
+  };
+  streamerBotClient.triggerEvent('JoystickTV_PvpStarted', args);
+  logger.info(`Test trigger: PvpStarted with ${args.user}`);
+  res.json({ success: true, event: 'JoystickTV_PvpStarted', args });
+});
+
+app.post('/api/test/pvp-ended', (req, res) => {
+  const { user } = req.body;
+  const args = {
+    user: user || 'TestUser',
+    where: 'TestStreamer',
+    platform: 'joystick_test'
+  };
+  streamerBotClient.triggerEvent('JoystickTV_PvpEnded', args);
+  logger.info(`Test trigger: PvpEnded with ${args.user}`);
+  res.json({ success: true, event: 'JoystickTV_PvpEnded', args });
+});
+
+app.post('/api/test/pvp-requested', (req, res) => {
+  const { user } = req.body;
+  const args = {
+    user: user || 'TestUser',
+    where: 'TestStreamer',
+    expireAt: new Date(Date.now() + 300000).toISOString(),
+    platform: 'joystick_test'
+  };
+  streamerBotClient.triggerEvent('JoystickTV_PvpRequested', args);
+  logger.info(`Test trigger: PvpRequested by ${args.user}`);
+  res.json({ success: true, event: 'JoystickTV_PvpRequested', args });
+});
+
+app.post('/api/test/user-muted', (req, res) => {
+  const { user } = req.body;
+  const args = { user: user || 'TestUser', platform: 'joystick_test' };
+  streamerBotClient.triggerEvent('JoystickTV_UserMuted', args);
+  logger.info(`Test trigger: UserMuted ${args.user}`);
+  res.json({ success: true, event: 'JoystickTV_UserMuted', args });
+});
+
+app.post('/api/test/user-unmuted', (req, res) => {
+  const { user } = req.body;
+  const args = { user: user || 'TestUser', platform: 'joystick_test' };
+  streamerBotClient.triggerEvent('JoystickTV_UserUnmuted', args);
+  logger.info(`Test trigger: UserUnmuted ${args.user}`);
+  res.json({ success: true, event: 'JoystickTV_UserUnmuted', args });
+});
+
+app.post('/api/test/chat-timer-started', (req, res) => {
+  const { name } = req.body;
+  const args = {
+    name: name || 'Test Timer',
+    endsAt: new Date(Date.now() + 600000).toISOString(),
+    platform: 'joystick_test'
+  };
+  streamerBotClient.triggerEvent('JoystickTV_ChatTimerStarted', args);
+  logger.info(`Test trigger: ChatTimerStarted "${args.name}"`);
+  res.json({ success: true, event: 'JoystickTV_ChatTimerStarted', args });
+});
+
+app.post('/api/test/tip-goal-created', (req, res) => {
+  const { title, amount } = req.body;
+  const args = {
+    title: title || 'Test Goal',
+    amount: amount || 5000,
+    platform: 'joystick_test'
+  };
+  streamerBotClient.triggerEvent('JoystickTV_TipGoalCreated', args);
+  logger.info(`Test trigger: TipGoalCreated "${args.title}"`);
+  res.json({ success: true, event: 'JoystickTV_TipGoalCreated', args });
+});
+
+app.post('/api/test/tip-goal-increased', (req, res) => {
+  const { user, amount } = req.body;
+  const args = {
+    user: user || 'TestUser',
+    amount: amount || 50,
+    previous: 30,
+    current: 80,
+    platform: 'joystick_test'
+  };
+  streamerBotClient.triggerEvent('JoystickTV_TipGoalIncreased', args);
+  logger.info(`Test trigger: TipGoalIncreased by ${args.user}`);
+  res.json({ success: true, event: 'JoystickTV_TipGoalIncreased', args });
+});
+
+app.post('/api/test/tip-menu-locked', (req, res) => {
+  const { title, amount } = req.body;
+  const args = {
+    title: title || 'Test Item',
+    amount: amount || 100,
+    platform: 'joystick_test'
+  };
+  streamerBotClient.triggerEvent('JoystickTV_TipMenuItemLocked', args);
+  logger.info(`Test trigger: TipMenuItemLocked "${args.title}"`);
+  res.json({ success: true, event: 'JoystickTV_TipMenuItemLocked', args });
+});
+
+app.post('/api/test/tip-menu-unlocked', (req, res) => {
+  const { title, amount } = req.body;
+  const args = {
+    title: title || 'Test Item',
+    amount: amount || 100,
+    platform: 'joystick_test'
+  };
+  streamerBotClient.triggerEvent('JoystickTV_TipMenuItemUnlocked', args);
+  logger.info(`Test trigger: TipMenuItemUnlocked "${args.title}"`);
+  res.json({ success: true, event: 'JoystickTV_TipMenuItemUnlocked', args });
+});
+
+app.post('/api/test/stream-mode-updated', (req, res) => {
+  const { user, mode } = req.body;
+  const args = {
+    user: user || 'TestStreamer',
+    mode: mode || 'PrivateChat | PrivateVideo',
+    platform: 'joystick_test'
+  };
+  streamerBotClient.triggerEvent('JoystickTV_StreamModeUpdated', args);
+  logger.info(`Test trigger: StreamModeUpdated by ${args.user}`);
+  res.json({ success: true, event: 'JoystickTV_StreamModeUpdated', args });
+});
+
+app.post('/api/test/bitrate-too-high', (req, res) => {
+  const { amount } = req.body;
+  const args = {
+    user: 'TestStreamer',
+    amount: amount || 10050,
+    message: `Your stream bitrate is too high. Max: 8500kbps, got ${amount || 10050}`,
+    platform: 'joystick_test'
+  };
+  streamerBotClient.triggerEvent('JoystickTV_BitrateTooHigh', args);
+  logger.info(`Test trigger: BitrateTooHigh (${args.amount}kbps)`);
+  res.json({ success: true, event: 'JoystickTV_BitrateTooHigh', args });
+});
+
+// Generic test trigger for any known JoystickTV_ action (used by the web panel
+// for events without a dedicated test endpoint). Only whitelisted names allowed.
+app.post('/api/test/event', (req, res) => {
+  const { action, args } = req.body || {};
+  const check = streamerBotClient.checkRequiredActions();
+  const known = [...check.required, ...check.optional];
+
+  if (!action || !known.includes(action)) {
+    return res.status(400).json({ error: `Unknown action. Must be one of the JoystickTV_ actions.` });
+  }
+
+  const testArgs = {
+    eventId: 'test-' + Date.now(),
+    eventType: 'test',
+    occurredAt: new Date().toISOString(),
+    eventText: '',
+    ...(args || {}),
+    platform: 'joystick_test'
+  };
+
+  streamerBotClient.triggerEvent(action, testArgs);
+  logger.info(`Test trigger: ${action}`);
+  res.json({ success: true, event: action, args: testArgs });
+});
+
 // Helper: get a valid access token for the first connected channel, refreshing if needed
 async function getAccessToken() {
   const channelId = Object.keys(tokenManager.tokens)[0];
@@ -1347,6 +1928,37 @@ async function getAccessToken() {
 
 app.get('/api/recent-events', (req, res) => {
   res.json(recentEvents);
+});
+
+app.get('/api/subscribers', async (req, res) => {
+  try {
+    const accessToken = await getAccessToken();
+    let subscribers = [];
+    let page = 1;
+    const perPage = 100;
+
+    while (true) {
+      const response = await axios.get('https://api.joystick.tv/api/v1/subscribers', {
+        headers: {
+          'Authorization': `Bearer ${accessToken}`,
+          'Content-Type': 'application/json'
+        },
+        params: { page, per_page: perPage }
+      });
+
+      const data = response.data;
+      const batch = Array.isArray(data) ? data : (data.subscribers || data.data || []);
+      subscribers = subscribers.concat(batch);
+
+      if (batch.length < perPage) break;
+      page++;
+    }
+
+    res.json({ count: subscribers.length, subscribers });
+  } catch (error) {
+    logger.error(`Failed to fetch subscribers: ${error.message}`);
+    res.status(500).json({ error: error.message });
+  }
 });
 
 app.get('/api/stream-settings', async (req, res) => {
