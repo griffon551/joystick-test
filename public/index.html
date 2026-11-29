@@ -555,6 +555,33 @@
             <p style="color:#666; margin-bottom:20px;">Subathon, PVP, moderation, tip goals, tip menu, counts, and device/stream status events.</p>
             <div class="test-grid" id="extra-test-grid"></div>
         </div>
+
+        <!-- Moderation (sends real actions to Joystick.TV) -->
+        <div class="test-section" style="margin-top:40px;">
+            <h2>🛡️ Moderation</h2>
+            <p style="color:#666; margin-bottom:20px;">These send real actions to Joystick.TV over the gateway, so a channel must be connected. Message actions need the message ID from a chat message (exposed to Streamer.bot as <code>%messageId%</code>).</p>
+            <div class="test-grid">
+                <div class="test-card">
+                    <h3>🧹 Message Actions</h3>
+                    <div class="form-group">
+                        <label>Message ID</label>
+                        <input type="text" id="mod-message-id" placeholder="Message ID (e.g. 123456)">
+                    </div>
+                    <button onclick="moderate('delete')" style="margin-bottom:10px;">Delete Message</button>
+                    <button onclick="moderate('mute')" class="secondary" style="margin-bottom:10px;">Mute User</button>
+                    <button onclick="moderate('ban')" class="secondary">Ban User</button>
+                </div>
+                <div class="test-card">
+                    <h3>🔓 Username Actions</h3>
+                    <div class="form-group">
+                        <label>Username</label>
+                        <input type="text" id="mod-username" placeholder="Username">
+                    </div>
+                    <button onclick="moderate('unmute')" style="margin-bottom:10px;">Unmute User</button>
+                    <button onclick="moderate('unban')" class="secondary">Unban User</button>
+                </div>
+            </div>
+        </div>
     </div>
 
     <!-- Raw Event Debug Panel -->
@@ -1076,6 +1103,45 @@
             }
         }
         // ── Debug panel ──────────────────────────────────────────────
+        // ── Moderation actions ─────────────────────────────────────────
+        async function moderate(kind) {
+            const routes = {
+                delete: '/chat/delete',
+                mute: '/chat/mute',
+                ban: '/chat/ban',
+                unmute: '/chat/unmute',
+                unban: '/chat/unban'
+            };
+            const body = {};
+
+            if (kind === 'delete' || kind === 'mute' || kind === 'ban') {
+                body.messageId = document.getElementById('mod-message-id').value.trim();
+                if (!body.messageId) return showAlert('Message ID is required', 'error');
+            } else {
+                body.username = document.getElementById('mod-username').value.trim();
+                if (!body.username) return showAlert('Username is required', 'error');
+            }
+
+            try {
+                const response = await fetch(routes[kind], {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(body)
+                });
+                const data = await response.json();
+
+                if (!response.ok) {
+                    showAlert(`Failed: ${data.error}`, 'error');
+                } else if (data.success === false) {
+                    showAlert(`Failed: ${kind} was not sent, check the bridge log`, 'error');
+                } else {
+                    showAlert(`✓ ${kind} sent${data.channelId ? ' for channel ' + data.channelId : ''}`, 'success');
+                }
+            } catch (error) {
+                showAlert(`Failed: ${error.message}`, 'error');
+            }
+        }
+
         let debugData = {};
         let debugAutoRefreshTimer = null;
 
