@@ -243,6 +243,13 @@ class JoystickClient {
       return;
     }
 
+    // Action errors are returned as { "error": "..." } frames
+    if (message.error) {
+      const detail = typeof message.error === 'string' ? message.error : JSON.stringify(message.error);
+      logger.error(`Gateway action failed: ${detail}`);
+      return;
+    }
+
     if (message.message) {
       const data = message.message;
 
@@ -1032,6 +1039,76 @@ class JoystickClient {
     }
   }
 
+  // Generic sender for moderation actions. Every action needs the target
+  // channel's stable channel_id (from the event envelope).
+  sendGatewayAction(action, fields, channelId) {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+      logger.error(`Cannot send ${action}: Not connected`);
+      return false;
+    }
+
+    if (!channelId) {
+      logger.error(`Cannot send ${action}: No channelId specified`);
+      return false;
+    }
+
+    const payload = {
+      command: 'message',
+      identifier: JSON.stringify({
+        channel: 'GatewayChannel',
+        event_version: 'v2'
+      }),
+      data: JSON.stringify({
+        action,
+        ...fields,
+        channel_id: channelId
+      })
+    };
+
+    logger.debug(`Sending ${action} payload: ${JSON.stringify(payload)}`);
+
+    try {
+      this.ws.send(JSON.stringify(payload));
+      logger.info(`Sent ${action} to ${channelId}`);
+      return true;
+    } catch (error) {
+      logger.error(`Error sending ${action}: ${error.message}`);
+      return false;
+    }
+  }
+
+  deleteMessage(messageId, channelId) {
+    if (!messageId) {
+      logger.error('Cannot delete message: No messageId specified');
+      return false;
+    }
+    return this.sendGatewayAction('delete_message', { message_id: messageId }, channelId);
+  }
+
+  muteUser(messageId, channelId) {
+    if (!messageId) {
+      logger.error('Cannot mute user: No messageId specified');
+      return false;
+    }
+    return this.sendGatewayAction('mute_user', { message_id: messageId }, channelId);
+  }
+
+  unmuteUser(username, channelId) {
+    if (!username) {
+      logger.error('Cannot unmute user: No username specified');
+      return false;
+    }
+    return this.sendGatewayAction('unmute_user', { username }, channelId);
+  }
+
+  blockUser(messageId, channelId) {
+    if (!messageId) {
+      logger.error('Cannot block user: No messageId specified');
+      return false;
+    }
+    return this.sendGatewayAction('block_user', { message_id: messageId }, channelId);
+  }
+
   scheduleReconnect() {
     logger.info(`Reconnecting in ${this.currentReconnectDelay / 1000}s...`);
     setTimeout(() => this.connect(), this.currentReconnectDelay);
@@ -1242,6 +1319,28 @@ class StreamerBotClient {
       }
     }
 
+    if (message.event?.type === 'Custom' && message.data?.name === 'JoystickTV_DeleteMessage') {
+      joystickClient.deleteMessage(message.data.messageId, firstConnectedChannel());
+    }
+
+    if (message.event?.type === 'Custom' && message.data?.name === 'JoystickTV_MuteUser') {
+      joystickClient.muteUser(message.data.messageId, firstConnectedChannel());
+    }
+
+    if (message.event?.type === 'Custom' && message.data?.name === 'JoystickTV_UnmuteUser') {
+      joystickClient.unmuteUser(message.data.username, firstConnectedChannel());
+    }
+
+    if (message.event?.type === 'Custom' && message.data?.name === 'JoystickTV_BlockUser') {
+      joystickClient.blockUser(message.data.messageId, firstConnectedChannel());
+    }
+
+    if (message.event?.type === 'Custom' && message.data?.name === 'JoystickTV_UnbanUser') {
+      unbanUserOnJoystick(message.data.username)
+        .then(() => logger.info(`Unbanned ${message.data.username}`))
+        .catch(error => logger.error(`JoystickTV_UnbanUser failed: ${error.message}`));
+    }
+
     if (message.event?.type === 'Custom' && message.data?.name === 'JoystickTV_SendWhisper') {
       const whisperUsername = message.data.username;
       const whisperMessage = message.data.message;
@@ -1376,32 +1475,38 @@ app.get('/oauth/callback', async (req, res) => {
 
     const { access_token, refresh_token, expires_in } = response.data;
     
+    // The gateway/REST use the stable channel_id hash, which is NOT the JWT `sub`
+    // (that is the installation id). Resolve it from /me/identity first.
     let channelId = null;
     try {
-      const tokenParts = access_token.split('.');
-      if (tokenParts.length === 3) {
-        const payload = JSON.parse(Buffer.from(tokenParts[1], 'base64').toString());
-        channelId = payload.sub || payload.user_id || payload.channel_id;
-        logger.debug(`Decoded token payload: ${JSON.stringify(payload)}`);
-      }
-    } catch (decodeError) {
-      logger.warn(`Could not decode JWT: ${decodeError.message}`);
+      const identityResponse = await axios.get('https://api.joystick.tv/api/v1/me/identity', {
+        headers: {
+          'Authorization': `Bearer ${access_token}`,
+          'Content-Type': 'application/json'
+        }
+      });
+      channelId = identityResponse.data.channel_id || identityResponse.data.username || null;
+      logger.debug(`Resolved channel ID from /me/identity: ${channelId}`);
+    } catch (apiError) {
+      logger.warn(`Could not fetch channel identity: ${apiError.message}`);
     }
 
     if (!channelId) {
       try {
-        const userResponse = await axios.get('https://api.joystick.tv/api/v1/me/stream', {
-          headers: {
-            'Authorization': `Bearer ${access_token}`,
-            'Content-Type': 'application/json'
-          }
-        });
-        channelId = userResponse.data.username || userResponse.data.channel_id || `user_${Date.now()}`;
-        logger.debug(`Got channel ID from API: ${channelId}`);
-      } catch (apiError) {
-        logger.warn(`Could not fetch user info: ${apiError.message}`);
-        channelId = `channel_${Date.now()}`;
+        const tokenParts = access_token.split('.');
+        if (tokenParts.length === 3) {
+          const payload = JSON.parse(Buffer.from(tokenParts[1], 'base64').toString());
+          channelId = payload.channel_id || payload.username || null;
+          logger.debug(`Decoded token payload: ${JSON.stringify(payload)}`);
+        }
+      } catch (decodeError) {
+        logger.warn(`Could not decode JWT: ${decodeError.message}`);
       }
+    }
+
+    if (!channelId) {
+      channelId = `channel_${Date.now()}`;
+      logger.warn('Falling back to a temporary channel id — outbound chat may fail until an event arrives');
     }
     
     if (tokenManager.hasToken(channelId)) {
@@ -1494,6 +1599,86 @@ app.post('/chat/whisper', (req, res) => {
 
   const success = joystickClient.sendWhisper(username, message, targetChannel);
   res.json({ success, channelId: targetChannel, username });
+});
+
+app.post('/chat/delete', (req, res) => {
+  const { messageId, channelId } = req.body || {};
+
+  if (!messageId) {
+    return res.status(400).json({ error: 'messageId is required' });
+  }
+
+  const targetChannel = channelId || firstConnectedChannel();
+  if (!targetChannel) {
+    return res.status(400).json({ error: 'No connected channels' });
+  }
+
+  const success = joystickClient.deleteMessage(messageId, targetChannel);
+  res.json({ success, channelId: targetChannel });
+});
+
+app.post('/chat/mute', (req, res) => {
+  const { messageId, channelId } = req.body || {};
+
+  if (!messageId) {
+    return res.status(400).json({ error: 'messageId is required' });
+  }
+
+  const targetChannel = channelId || firstConnectedChannel();
+  if (!targetChannel) {
+    return res.status(400).json({ error: 'No connected channels' });
+  }
+
+  const success = joystickClient.muteUser(messageId, targetChannel);
+  res.json({ success, channelId: targetChannel });
+});
+
+app.post('/chat/unmute', (req, res) => {
+  const { username, channelId } = req.body || {};
+
+  if (!username) {
+    return res.status(400).json({ error: 'Username is required' });
+  }
+
+  const targetChannel = channelId || firstConnectedChannel();
+  if (!targetChannel) {
+    return res.status(400).json({ error: 'No connected channels' });
+  }
+
+  const success = joystickClient.unmuteUser(username, targetChannel);
+  res.json({ success, channelId: targetChannel, username });
+});
+
+app.post('/chat/ban', (req, res) => {
+  const { messageId, channelId } = req.body || {};
+
+  if (!messageId) {
+    return res.status(400).json({ error: 'messageId is required' });
+  }
+
+  const targetChannel = channelId || firstConnectedChannel();
+  if (!targetChannel) {
+    return res.status(400).json({ error: 'No connected channels' });
+  }
+
+  const success = joystickClient.blockUser(messageId, targetChannel);
+  res.json({ success, channelId: targetChannel });
+});
+
+app.post('/chat/unban', async (req, res) => {
+  const { username } = req.body || {};
+
+  if (!username) {
+    return res.status(400).json({ error: 'Username is required' });
+  }
+
+  try {
+    const data = await unbanUserOnJoystick(username);
+    res.json({ success: true, username, data });
+  } catch (error) {
+    logger.error(`Failed to unban ${username}: ${error.message}`);
+    res.status(500).json({ error: error.message });
+  }
 });
 
 app.get('/status', (req, res) => {
@@ -1908,6 +2093,31 @@ app.post('/api/test/event', (req, res) => {
   res.json({ success: true, event: action, args: testArgs });
 });
 
+// Helper: the first channel the gateway is receiving events for
+function firstConnectedChannel() {
+  return Array.from(joystickClient.connectedChannels.keys())[0] || null;
+}
+
+// Un-banning is REST-only in the Joystick API; bans themselves go over the gateway
+async function unbanUserOnJoystick(username) {
+  if (!username) {
+    throw new Error('Username is required');
+  }
+
+  const accessToken = await getAccessToken();
+  const response = await axios.delete(
+    `https://api.joystick.tv/api/v1/chat/users/${encodeURIComponent(username)}/ban`,
+    {
+      headers: {
+        'Authorization': `Bearer ${accessToken}`,
+        'Content-Type': 'application/json'
+      }
+    }
+  );
+  logger.info(`Unbanned user: ${username}`);
+  return response.data;
+}
+
 // Helper: get a valid access token for the first connected channel, refreshing if needed
 async function getAccessToken() {
   const channelId = Object.keys(tokenManager.tokens)[0];
@@ -1947,11 +2157,12 @@ app.get('/api/subscribers', async (req, res) => {
       });
 
       const data = response.data;
-      const batch = Array.isArray(data) ? data : (data.subscribers || data.data || []);
+      const batch = Array.isArray(data) ? data : (data.items || []);
       subscribers = subscribers.concat(batch);
 
-      if (batch.length < perPage) break;
-      page++;
+      const nextPage = data.pagination ? data.pagination.next_page : null;
+      if (batch.length < perPage || nextPage === null || nextPage === undefined) break;
+      page = typeof nextPage === 'number' ? nextPage : page + 1;
     }
 
     res.json({ count: subscribers.length, subscribers });

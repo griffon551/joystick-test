@@ -217,6 +217,26 @@ Use the "HTTP Request" sub-action in Streamer.bot:
 **Method 2: Custom Event**  
 Trigger a custom event named `JoystickTV_SendWhisper` with `username` and `message` arguments.
 
+### Moderating from Streamer.bot
+
+> **Requires the `ModerateChat` permission** (scope `chat:moderate`) on your Joystick.TV bot application. Deleting a message, muting a user and banning a user all take a **message ID** — use the `%messageId%` argument from the `JoystickTV_ChatMessage` event. Un-muting takes a username; un-banning is REST-only in the Joystick API, so it needs a valid stored token (`/setup`).
+
+**HTTP API**
+- `POST /chat/delete` — delete a message: `{"messageId": "a-message-uuid"}`
+- `POST /chat/mute` — time out the message's author: `{"messageId": "a-message-uuid"}`
+- `POST /chat/ban` — ban the message's author: `{"messageId": "a-message-uuid"}`
+- `POST /chat/unmute` — remove a timeout: `{"username": "someuser"}`
+- `POST /chat/unban` — un-ban a user: `{"username": "someuser"}`
+
+All of them accept an optional `channelId`; without one the bridge uses its first connected channel.
+
+**Custom Events**
+- `JoystickTV_DeleteMessage` — `messageId` argument
+- `JoystickTV_MuteUser` — `messageId` argument
+- `JoystickTV_BlockUser` — `messageId` argument
+- `JoystickTV_UnmuteUser` — `username` argument
+- `JoystickTV_UnbanUser` — `username` argument
+
 ## API Endpoints
 
 - `GET /health` — Health check and uptime
@@ -230,6 +250,26 @@ Trigger a custom event named `JoystickTV_SendWhisper` with `username` and `messa
 - `POST /chat/whisper` — Send a private whisper to a specific user (requires `SendWhisper` permission)
   ```json
   { "username": "someuser", "message": "this is a secret" }
+  ```
+- `POST /chat/delete` — Delete a chat message (requires `chat:moderate`)
+  ```json
+  { "messageId": "a-message-uuid" }
+  ```
+- `POST /chat/mute` — Time out the author of a message (requires `chat:moderate`)
+  ```json
+  { "messageId": "a-message-uuid" }
+  ```
+- `POST /chat/ban` — Ban the author of a message (requires `chat:moderate`)
+  ```json
+  { "messageId": "a-message-uuid" }
+  ```
+- `POST /chat/unmute` — Remove a user's timeout (requires `chat:moderate`)
+  ```json
+  { "username": "someuser" }
+  ```
+- `POST /chat/unban` — Un-ban a user (requires `chat:moderate`)
+  ```json
+  { "username": "someuser" }
   ```
 - `GET /api/stream-settings` — Fetch current stream settings (title, welcome message, etc.)
 - `POST /api/stream-settings` — Update stream settings (any combination of fields)
