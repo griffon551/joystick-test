@@ -85,18 +85,22 @@ No need to manually update files!
 
 ### Create Actions for Each Event
 
-In Streamer.bot, create actions with these **exact** names:
+In Streamer.bot, create actions with these **exact** names.
+
+**Common variables on every event** (in addition to the ones listed per action): `eventId`, `eventType` (the raw Joystick event name), `occurredAt` (ISO timestamp), `eventText` (Joystick's own human-readable text, e.g. "CutiePaws subscribed!").
 
 1. **JoystickTV_ChatMessage**
-   - Variables: `user`, `message`, `userId`, `messageId`, `channelId`, `isMod`, `isSubscriber`, `platform`
+   - Variables: `user`, `message`, `userId`, `messageId`, `channelId`, `nickname`, `usernameColor`, `isVerified`, `isMod`, `isSubscriber`, `isStreamer`, `isStaff`, `isBot`, `isNew`, `isHost`, `subscriptionTier`, `subscriptionMonths`, `visibility`, `isHighlight`, `mentions` (comma-separated), `emoteCount`, `isEdited`, `streamer`, `platform`
    - `isMod` — `true` if the sender has moderator status
    - `isSubscriber` — `true` if the sender is a subscriber
+   - `isNew` — `true` if this is a new chatter
 
 2. **JoystickTV_Tip**
    - Variables: `user`, `amount`, `menuItem`, `channelId`, `platform`
 
 3. **JoystickTV_WheelSpin**
-   - Variables: `user`, `amount`, `prize`, `channelId`, `platform`
+   - Variables: `user`, `amount`, `prize`, `isSubSpin`, `channelId`, `platform`
+   - `isSubSpin` — `true` if this was a free subscriber wheel spin
 
 4. **JoystickTV_Follow**
    - Variables: `user`, `channelId`, `platform`
@@ -108,40 +112,77 @@ In Streamer.bot, create actions with these **exact** names:
    - Variables: `timestamp`, `channelId`, `platform`
 
 7. **JoystickTV_Subscribe**
-   - Variables: `user`, `tier`, `giftCount`, `channelId`, `platform`
+   - Variables: `user`, `amount`, `channelId`, `platform`
+   - `amount` — subscription price in tokens (e.g. 399)
 
-8. **JoystickTV_GiftedSubs**
-   - Variables: `user`, `tier`, `giftCount`, `channelId`, `platform`
+8. **JoystickTV_Resubscribed**
+   - Variables: `user`, `howLong`, `amount`, `channelId`, `platform`
+   - `howLong` — number of months subscribed
+   - `amount` — subscription price in tokens
 
-9. **JoystickTV_DropIn**
+9. **JoystickTV_GiftedSubs**
+   - Variables: `user`, `giftCount`, `channelId`, `platform`
+   - `giftCount` — number of subscriptions gifted
+
+10. **JoystickTV_DropIn**
    - Variables: `streamer`, `viewers`, `text`, `channelId`, `platform`
    - `text` — the full drop-in announcement text (e.g. "LiatDrazil and friends dropped in!")
 
-10. **JoystickTV_StreamResuming**
+11. **JoystickTV_StreamResuming**
     - Variables: `timestamp`, `channelId`, `platform`
 
-11. **JoystickTV_DeviceConnected**
+12. **JoystickTV_DeviceConnected**
     - Variables: `timestamp`, `channelId`, `platform`
 
-12. **JoystickTV_TipGoalMet**
+13. **JoystickTV_TipGoalMet**
     - Variables: `user`, `amount`, `goalName`, `channelId`, `platform`
-    - Note: Field mapping may be refined once a live event is observed — raw metadata is logged at INFO level
+    - `goalName` — the tip goal title
 
-13. **JoystickTV_SubscriberOnlyStarted**
+14. **JoystickTV_SubscriberOnlyStarted**
     - Variables: `timestamp`, `channelId`, `platform`
-    - Note: Raw metadata is logged at INFO level for future refinement
 
-14. **JoystickTV_UserEntered**
+15. **JoystickTV_UserEntered**
     - Variables: `user`, `channelId`, `platform`
 
-15. **JoystickTV_UserLeft**
+16. **JoystickTV_UserLeft**
     - Variables: `user`, `channelId`, `platform`
 
-16. **JoystickTV_MilestoneCompleted**
+17. **JoystickTV_MilestoneCompleted**
     - Variables: `user`, `title`, `amount`, `channelId`, `platform`
     - `user` — who triggered the milestone
     - `title` — the milestone name
     - `amount` — the milestone target amount
+
+### Additional Events (optional/advanced)
+
+These fire automatically but you only need Streamer.bot actions for them if you want to react to them:
+
+| Action Name | Key Variables |
+|---|---|
+| `JoystickTV_SubathonStarted` | `expiresAt`, `startingDuration` |
+| `JoystickTV_SubathonEnded` | `reason`, `bankedSeconds` |
+| `JoystickTV_SubathonExtended` | `user`, `seconds`, `source`, `expiresAt` |
+| `JoystickTV_PvpStarted` | `user`, `where`, `state` |
+| `JoystickTV_PvpEnded` | `user`, `where` |
+| `JoystickTV_PvpRequested` | `user`, `where`, `expireAt` |
+| `JoystickTV_PvpExpired` | `user`, `where` |
+| `JoystickTV_PvpExtended` | `howLong`, `until` |
+| `JoystickTV_UserMuted` | `user` |
+| `JoystickTV_UserUnmuted` | `user` |
+| `JoystickTV_ChatTimerStarted` | `name`, `endsAt` |
+| `JoystickTV_ChatTimersCleared` | `user` |
+| `JoystickTV_TipGoalCreated` | `title`, `amount` |
+| `JoystickTV_TipGoalDeleted` | `title`, `amount` |
+| `JoystickTV_TipGoalUpdated` | `title`, `amount` |
+| `JoystickTV_TipGoalIncreased` | `user`, `amount`, `previous`, `current` |
+| `JoystickTV_TipMenuItemLocked` | `title`, `amount` |
+| `JoystickTV_TipMenuItemUnlocked` | `title`, `amount` |
+| `JoystickTV_StreamModeUpdated` | `user`, `mode` |
+| `JoystickTV_BitrateTooHigh` | `user`, `amount`, `message` |
+| `JoystickTV_DeviceDisconnected` | `timestamp` |
+| `JoystickTV_FollowerCountUpdated` | `count` |
+| `JoystickTV_SubscriberCountUpdated` | `count` |
+| `JoystickTV_ViewerCountUpdated` | `count` |
 
 ### Example Action Setup
 
